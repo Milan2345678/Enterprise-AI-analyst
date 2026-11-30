@@ -1,0 +1,125 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      ANALYST_DB_PASSWORD: ${ANALYST_DB_PASSWORD:?Set ANALYST_DB_PASSWORD in .env}
+      ANALYST_HISTORY_PASSWORD: ${ANALYST_HISTORY_PASSWORD:?Set ANALYST_HISTORY_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/app/db/create_reader.sh:/docker-entrypoint-initdb.d/00-create-reader.sh:ro
+      - ./backend/app/db/create_reader.sql:/tmp/create_reader.sql:ro
+      - ./backend/app/db/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  seed:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "app.db.seed"]
+    environment:
+      DATABASE_ADMIN_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      SEED_MODE: ${SEED_MODE:-if_empty}
+      ALLOW_DEMO_RESET: ${ALLOW_DEMO_RESET:-false}
+      SEED_TARGET_DB: ${SEED_TARGET_DB:-retail_analytics}
+    volumes:
+      - ./backend/app/config.py:/app/app/config.py:ro
+      - ./backend/app/db/seed.py:/app/app/db/seed.py:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      USE_MOCK_LLM: ${USE_MOCK_LLM:-true}
+      LLM_PROVIDER: ${LLM_PROVIDER-}
+      DATA_MODE: ${DATA_MODE:-sample}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1200}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+      LLM_FALLBACK_TO_MOCK: ${LLM_FALLBACK_TO_MOCK:-false}
+      LLM_ESTIMATED_COST_PER_1K_TOKENS: ${LLM_ESTIMATED_COST_PER_1K_TOKENS:-0.00015}
+      DATABASE_URL: postgresql+psycopg://analyst_reader:${ANALYST_DB_PASSWORD}@db:5432/${POSTGRES_DB}
+      HISTORY_DATABASE_URL: postgresql+psycopg://analyst_history:${ANALYST_HISTORY_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:5173"]}
+      REQUEST_RATE_LIMIT_PER_MINUTE: ${REQUEST_RATE_LIMIT_PER_MINUTE:-30}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      STATEMENT_TIMEOUT_MS: ${STATEMENT_TIMEOUT_MS:-5000}
+      QUERY_MAX_ROWS: ${QUERY_MAX_ROWS:-500}
+      QUERY_MAX_LENGTH: ${QUERY_MAX_LENGTH:-4000}
+      QUERY_MAX_AST_NODES: ${QUERY_MAX_AST_NODES:-600}
+      QUERY_MAX_NESTING_DEPTH: ${QUERY_MAX_NESTING_DEPTH:-8}
+      QUERY_MAX_JOINS: ${QUERY_MAX_JOINS:-8}
+      QUERY_MAX_OFFSET: ${QUERY_MAX_OFFSET:-1000}
+      QUERY_MAX_RESULT_BYTES: ${QUERY_MAX_RESULT_BYTES:-1000000}
+      QUERY_MAX_CELL_LENGTH: ${QUERY_MAX_CELL_LENGTH:-4096}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: http://localhost:8000
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:

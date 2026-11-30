@@ -1,0 +1,30 @@
+[project]
+name = "backend"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "faker>=33.0",
+    "fastapi[standard]>=0.165.0",
+    "langfuse>=2.0",
+    "langgraph>=0.2",
+    "mcp>=1.2,<2",
+    "openai>=1.55,<3",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.7",
+    "python-dotenv>=1.2.4",
+    "redis>=5.2",
+    "sqlalchemy>=2.0",
+    "sqlglot>=26,<32",
+    "sse-starlette>=2.1",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
